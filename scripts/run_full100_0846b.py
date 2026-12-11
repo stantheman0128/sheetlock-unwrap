@@ -20,8 +20,12 @@ import time
 import numpy as np
 import zarr
 
-sys.path.insert(0, "/dev/shm/sheetlock_0846b_100cm2/src")
-sys.path.insert(0, "/dev/shm/sheetlock_bench/upstream_spiral")
+REPO_SRC = pathlib.Path(__file__).resolve().parents[1] / "src"
+if str(REPO_SRC) not in sys.path:
+    sys.path.insert(0, str(REPO_SRC))
+UPSTREAM_SPIRAL = os.environ.get("VILLA_SPIRAL_FITTING_DIR", "")
+if UPSTREAM_SPIRAL and UPSTREAM_SPIRAL not in sys.path:
+    sys.path.insert(0, UPSTREAM_SPIRAL)
 
 from sheetlock_unwrap.auto_seed_grow import SpatialOccupancyGrid
 from sheetlock_unwrap.ct_snap import CTSnapConfig, make_zarr_ct_sampler, snap_patches_non_colliding
@@ -29,12 +33,12 @@ from sheetlock_unwrap.ray_holonomy import HolonomyConfig, run_holonomy_audit_and
 from sheetlock_unwrap.tifxyz_io import discover_tifxyz_dirs, read_tifxyz, write_tifxyz
 from sheetlock_unwrap.winding_ray_export import export_relative_winding_pcls, export_winding_inference_store
 
-HOME = pathlib.Path.home()
-W = HOME / "firstletters/fl4/m846_dec06"
-BIN = W / "vc-build/bin/vc_grow_seg_from_seed"
+W = pathlib.Path(os.environ.get("SHEETLOCK_WORK_DIR", "./work_0846b"))
+BIN = pathlib.Path(os.environ.get("VC_GROW_BIN", str(W / "vc-build/bin/vc_grow_seg_from_seed")))
 CT_LOCAL = W / "roi_data/ct_roi.zarr"
 NG_LOCAL = W / "roi_data/normal_grids"
-OUT = pathlib.Path("/dev/shm/sheetlock_0846b_100cm2")
+SEED_ROOT = pathlib.Path(os.environ.get("SHEETLOCK_SEED_ROOT", "./seed_crops"))
+OUT = pathlib.Path(os.environ.get("SHEETLOCK_OUT_DIR", "./out_0846b_100cm2"))
 LOG = OUT / "full100.log"
 
 ROI = {"x_min": 1820, "x_max": 5180, "y_min": 2760, "y_max": 3840, "z_min": 3860, "z_max": 5360}
@@ -49,8 +53,8 @@ def log(msg: str) -> None:
 
 def collect_candidate_seeds() -> list[tuple[str, list[float]]]:
     candidates = []
-    for sub in ("pln0846Ba", "pln0846Bb", "pln0846Bc", "pln0846Bd"):
-        cdir = HOME / "firstletters/fl4" / sub / "crops"
+    seed_dirs = [SEED_ROOT] if SEED_ROOT.is_dir() else []
+    for cdir in seed_dirs:
         if not cdir.is_dir():
             continue
         for d in discover_tifxyz_dirs(cdir):

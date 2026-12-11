@@ -2,7 +2,7 @@
 
 Works identically on:
   - Full scrolls (with umbilicus + lasagna)
-  - Split scrolls (e.g. PHerc. 0846B, 0175A/B, 0483A/B, 0490A/B) that have ONLY surface
+  - Split scrolls without an umbilicus or lasagna field (e.g. PHerc. 0846B) that have ONLY surface
     predictions + normal grids and NO umbilicus or lasagna.
 
 Workflow:
