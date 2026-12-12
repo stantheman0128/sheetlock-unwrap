@@ -73,11 +73,27 @@ class AutoGrowConfig:
 
 
 class SpatialOccupancyGrid:
-    """Coarse 3D voxel occupancy tracker to skip seeds that land on already-grown sheets."""
+    """Sheet-aware 3D occupancy tracker that skips same-sheet seeds without blocking adjacent parallel wraps.
 
-    def __init__(self, cell_size_vx: float = 24.0) -> None:
+    For surface patches marked via `mark_patch`, stores local surface points and unit normals so
+    `is_covered(x, y, z)` checks BOTH normal distance (`|dot(p - q, n_q)| <= normal_tol_vx`) and
+    tangent distance (`<= tangent_tol_vx`), preventing a grown wrap from falsely skipping seeds on
+    neighboring wraps ~10-14 vx away. Point-only marks (`mark_points_xyz`) retain coarse cell lookup.
+    """
+
+    def __init__(
+        self,
+        cell_size_vx: float = 24.0,
+        *,
+        normal_tol_vx: float = 5.0,
+        tangent_tol_vx: float | None = None,
+    ) -> None:
         self.cell_size = max(float(cell_size_vx), 1.0)
+        self.normal_tol_vx = max(float(normal_tol_vx), 0.5)
+        self.tangent_tol_vx = max(float(tangent_tol_vx if tangent_tol_vx is not None else self.cell_size), 1.0)
         self._occupied: set[tuple[int, int, int]] = set()
+        self._point_only_cells: set[tuple[int, int, int]] = set()
+        self._surface_cells: dict[tuple[int, int, int], list[tuple[np.ndarray, np.ndarray]]] = {}
 
     def _key(self, x: float, y: float, z: float) -> tuple[int, int, int]:
         inv = 1.0 / self.cell_size
@@ -92,18 +108,56 @@ class SpatialOccupancyGrid:
             ix, iy, iz = int(k[0]), int(k[1]), int(k[2])
             if pad_cells <= 0:
                 self._occupied.add((ix, iy, iz))
+                self._point_only_cells.add((ix, iy, iz))
             else:
                 for dx in range(-pad_cells, pad_cells + 1):
                     for dy in range(-pad_cells, pad_cells + 1):
                         for dz in range(-pad_cells, pad_cells + 1):
-                            self._occupied.add((ix + dx, iy + dy, iz + dz))
+                            cell = (ix + dx, iy + dy, iz + dz)
+                            self._occupied.add(cell)
+                            self._point_only_cells.add(cell)
 
     def mark_patch(self, patch: TifxyzPatch, pad_cells: int = 0) -> None:
+        _, _, centroids, normals, _ = patch.quad_geometry()
+        if len(centroids) > 0:
+            keys = np.floor(centroids / self.cell_size).astype(np.int64)
+            for pt, nrm, k in zip(centroids, normals, keys):
+                cell = (int(k[0]), int(k[1]), int(k[2]))
+                self._occupied.add(cell)
+                self._surface_cells.setdefault(cell, []).append(
+                    (pt.astype(np.float32, copy=False), nrm.astype(np.float32, copy=False))
+                )
+            return
+        # Fallback for degenerate patches with valid vertices but zero quads
         pts = patch.points_xyz[patch.valid]
         self.mark_points_xyz(pts, pad_cells=pad_cells)
 
     def is_covered(self, x: float, y: float, z: float) -> bool:
-        return self._key(x, y, z) in self._occupied
+        key = self._key(x, y, z)
+        if key in self._point_only_cells:
+            return True
+        if not self._surface_cells:
+            return False
+        p = np.array([float(x), float(y), float(z)], dtype=np.float32)
+        search_r = max(self.tangent_tol_vx, self.normal_tol_vx)
+        rad_cells = int(np.ceil(search_r / self.cell_size))
+        tang_r2 = self.tangent_tol_vx * self.tangent_tol_vx
+        ix, iy, iz = key
+        for dx in range(-rad_cells, rad_cells + 1):
+            for dy in range(-rad_cells, rad_cells + 1):
+                for dz in range(-rad_cells, rad_cells + 1):
+                    entries = self._surface_cells.get((ix + dx, iy + dy, iz + dz))
+                    if not entries:
+                        continue
+                    for q, nq in entries:
+                        diff = p - q
+                        dn = abs(float(np.dot(diff, nq)))
+                        if dn > self.normal_tol_vx:
+                            continue
+                        lat2 = float(np.dot(diff, diff)) - dn * dn
+                        if lat2 <= tang_r2:
+                            return True
+        return False
 
     def __len__(self) -> int:
         return len(self._occupied)

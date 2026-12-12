@@ -209,9 +209,10 @@ def _compute_neighbor_corridor(
 
     For any nearby point `q` on another patch whose tangent distance to vertex `p` is
     <= `lateral_neighbor_radius_vx` and signed normal offset is `dn = (q - p) . n`:
-      - If `dn > 0`, maximum safe shift along `+n` is `max(0, min(dn - min_gap, 0.45 * dn))`
-        so neither sheet can ever cross the midpoint or enter `min_gap` of the other!
+      - If `dn > 0`, maximum safe shift along `+n` is `max(0, min(0.5 * (dn - min_gap), 0.45 * dn))`
+        so two opposing parallel sheets each taking their full budget preserve `min_gap`.
       - Symmetrically for `dn < 0`.
+      - Curved/tilted pairs are additionally verified by a post-snap clearance pass.
     """
     n_v = len(pts_xyz)
     s_lo = np.full(n_v, -cfg.max_snap_vx, dtype=np.float32)
@@ -247,8 +248,8 @@ def _compute_neighbor_corridor(
         pos = dn[dn > 0.5]
         if len(pos) > 0:
             min_pos = float(pos.min())
-            # Leave at least half clearance (symmetric multi-sheet safety!) and min_sheet_gap
-            safe_pos = max(0.0, min(min_pos - cfg.min_sheet_gap_vx, 0.45 * min_pos))
+            # Symmetric half-clearance budget so opposing sheets both preserve min_sheet_gap_vx
+            safe_pos = max(0.0, min(0.5 * (min_pos - cfg.min_sheet_gap_vx), 0.45 * min_pos))
             if safe_pos < hi_i:
                 hi_i = safe_pos
 
@@ -256,7 +257,7 @@ def _compute_neighbor_corridor(
         if len(neg) > 0:
             max_neg = float(neg.max())  # closest negative (e.g. -6.0)
             abs_neg = -max_neg
-            safe_neg = -max(0.0, min(abs_neg - cfg.min_sheet_gap_vx, 0.45 * abs_neg))
+            safe_neg = -max(0.0, min(0.5 * (abs_neg - cfg.min_sheet_gap_vx), 0.45 * abs_neg))
             if safe_neg > lo_i:
                 lo_i = safe_neg
 
@@ -434,5 +435,59 @@ def snap_patches_non_colliding(
                 vertices_clamped_by_dark_gap=int(gap_clamped),
             )
         )
+
+    # 5. Post-snap multi-sheet clearance verification & backoff for curved/tilted pairs
+    if len(snapped_patches) >= 2 and cfg.min_sheet_gap_vx > 0.0:
+        min_gap = float(cfg.min_sheet_gap_vx)
+        orig_pts_per_patch = [p.points_xyz[p.valid] for p in patches]
+        valid_rc_per_patch = [np.nonzero(p.valid) for p in patches]
+        cur_pts_per_patch = [sp.points_xyz[sp.valid].copy() for sp in snapped_patches]
+        for _pass in range(4):
+            any_backed_off = False
+            for pid in range(len(snapped_patches)):
+                pts_a = cur_pts_per_patch[pid]
+                if len(pts_a) == 0:
+                    continue
+                others_cur = [cur_pts_per_patch[j] for j in range(len(snapped_patches)) if j != pid and len(cur_pts_per_patch[j]) > 0]
+                if not others_cur:
+                    continue
+                other_cur = np.concatenate(others_cur, axis=0)
+                d_cur, _ = cKDTree(other_cur).query(pts_a, k=1)
+                viol = d_cur < (min_gap - 1e-4)
+                if not np.any(viol):
+                    continue
+                others_orig = [orig_pts_per_patch[j] for j in range(len(patches)) if j != pid and len(orig_pts_per_patch[j]) > 0]
+                other_orig = np.concatenate(others_orig, axis=0)
+                d_orig, _ = cKDTree(other_orig).query(orig_pts_per_patch[pid], k=1)
+                # Back off any vertex whose snapped gap violated min_gap (or shrank an already-tight gap)
+                need_fix = viol & (d_cur < np.minimum(min_gap, d_orig) - 1e-4)
+                if not np.any(need_fix):
+                    continue
+                any_backed_off = True
+                # Binary-shrink violating vertices toward original positions until clearance is restored
+                cur_pts_per_patch[pid][need_fix] = 0.5 * (
+                    cur_pts_per_patch[pid][need_fix] + orig_pts_per_patch[pid][need_fix]
+                )
+            if not any_backed_off:
+                break
+        # Final hard revert of any stubborn violating vertices back to original positions
+        for pid in range(len(snapped_patches)):
+            pts_a = cur_pts_per_patch[pid]
+            if len(pts_a) == 0:
+                continue
+            others_cur = [cur_pts_per_patch[j] for j in range(len(snapped_patches)) if j != pid and len(cur_pts_per_patch[j]) > 0]
+            if not others_cur:
+                continue
+            d_cur, _ = cKDTree(np.concatenate(others_cur, axis=0)).query(pts_a, k=1)
+            others_orig = [orig_pts_per_patch[j] for j in range(len(patches)) if j != pid and len(orig_pts_per_patch[j]) > 0]
+            d_orig, _ = cKDTree(np.concatenate(others_orig, axis=0)).query(orig_pts_per_patch[pid], k=1)
+            still_bad = (d_cur < (min_gap - 1e-4)) & (d_cur < np.minimum(min_gap, d_orig) - 1e-4)
+            if np.any(still_bad):
+                cur_pts_per_patch[pid][still_bad] = orig_pts_per_patch[pid][still_bad]
+            vr, vc = valid_rc_per_patch[pid]
+            sp = snapped_patches[pid]
+            sp.x[vr, vc] = cur_pts_per_patch[pid][:, 0]
+            sp.y[vr, vc] = cur_pts_per_patch[pid][:, 1]
+            sp.z[vr, vc] = cur_pts_per_patch[pid][:, 2]
 
     return snapped_patches, stats_list

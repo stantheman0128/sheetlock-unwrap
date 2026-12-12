@@ -146,7 +146,31 @@ class TifxyzPatch:
         meta["crop_rc_bounds"] = [r0, r1, c0, c1]
         if extra_meta:
             meta.update(extra_meta)
-        return TifxyzPatch(name=new_name, x=sx, y=sy, z=sz, valid=sub_valid, meta=meta)
+        sub_patch = TifxyzPatch(name=new_name, x=sx, y=sy, z=sz, valid=sub_valid, meta=meta)
+        _refresh_geometry_meta(sub_patch)
+        return sub_patch
+
+
+def _refresh_geometry_meta(patch: TifxyzPatch) -> dict[str, Any]:
+    """Recompute exact bbox, area_vx2, and area_cm2 (never preserving stale parent bounds/areas)."""
+    area_vx2 = round(float(patch.area_vx2()), 2)
+    patch.meta["area_vx2"] = area_vx2
+    if np.any(patch.valid):
+        pts = patch.points_xyz[patch.valid]
+        lo = pts.min(axis=0).astype(float)
+        hi = pts.max(axis=0).astype(float)
+        patch.meta["bbox"] = [
+            [round(float(lo[0]), 4), round(float(lo[1]), 4), round(float(lo[2]), 4)],
+            [round(float(hi[0]), 4), round(float(hi[1]), 4), round(float(hi[2]), 4)],
+        ]
+    else:
+        patch.meta.pop("bbox", None)
+    um = patch.meta.get("voxel_size_um") or patch.meta.get("voxelsize")
+    if isinstance(um, (int, float)) and not isinstance(um, bool) and np.isfinite(float(um)) and float(um) > 0:
+        patch.meta["area_cm2"] = round(float(patch.area_cm2(float(um))), 6)
+    else:
+        patch.meta.pop("area_cm2", None)
+    return patch.meta
 
 
 def read_tifxyz(patch_dir: str | Path) -> TifxyzPatch:
@@ -194,11 +218,10 @@ def write_tifxyz(patch: TifxyzPatch, out_dir: str | Path) -> Path:
     tifffile.imwrite(root / "z.tif", z_out, compression="zlib")
     tifffile.imwrite(root / "mask.tif", mask_out, compression="zlib")
 
-    meta = dict(patch.meta)
+    meta = dict(_refresh_geometry_meta(patch))
     meta.setdefault("type", "seg")
     meta.setdefault("format", "tifxyz")
     meta.setdefault("scale", [0.05, 0.05])
-    meta["area_vx2"] = round(patch.area_vx2(), 2)
     (root / "meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True), encoding="utf-8")
     return root
 

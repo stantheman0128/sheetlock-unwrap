@@ -129,6 +129,9 @@ class HolonomyReport:
     per_patch_audits: dict[str, dict[str, Any]] = field(default_factory=dict)
     final_inconsistent_pairs: int = 0
     holonomy_passes_run: int = 1
+    input_area_vx2: float = 0.0
+    output_area_vx2: float = 0.0
+    retained_area_fraction: float = 0.0
 
 
 def audit_patch_geometry(patch: TifxyzPatch, cfg: HolonomyConfig) -> PatchGeometryAudit:
@@ -940,6 +943,27 @@ def run_holonomy_audit_and_crop(
         bad_post_pids.add(a)
         bad_post_pids.add(b)
 
+    # Accurately label each surviving patch: certified_consistent vs insufficient_overlap vs unresolved_conflict
+    tested_pairs_per_patch: dict[int, int] = defaultdict(int)
+    for (pa, pb), obs in post_pair_obs.items():
+        if len(obs) >= cfg.min_shared_rays_for_pair:
+            tested_pairs_per_patch[pa] += 1
+            tested_pairs_per_patch[pb] += 1
+
+    for idx, patch in enumerate(clean_patches):
+        n_tested = int(tested_pairs_per_patch.get(idx, 0))
+        was_split = bool(patch.meta.get("split_from_sheet_switch", False))
+        patch.meta["holonomy_tested_pairs"] = n_tested
+        if idx in bad_post_pids:
+            patch.meta["holonomy_certified"] = False
+            patch.meta["holonomy_status"] = "unresolved_conflict"
+        elif n_tested > 0:
+            patch.meta["holonomy_certified"] = True
+            patch.meta["holonomy_status"] = "conflict_cropped_and_certified" if was_split else "certified_consistent"
+        else:
+            patch.meta["holonomy_certified"] = False
+            patch.meta["holonomy_status"] = "conflict_cropped_unverified" if was_split else "insufficient_overlap"
+
     certified_rays: list[CastRay] = []
     total_cert_crossings = 0
     for ray in rec_rays:
@@ -982,6 +1006,9 @@ def run_holonomy_audit_and_crop(
     same_winding_named = [
         (patches[a].name, patches[b].name, cnt) for a, b, cnt in same_winding_raw
     ]
+    in_area = float(sum(p.area_vx2() for p in patches))
+    out_area = float(sum(p.area_vx2() for p in clean_patches))
+    retained_frac = (out_area / in_area) if in_area > 0.0 else 0.0
     report = HolonomyReport(
         num_input_patches=len(patches),
         num_rays_cast=len(rays),
@@ -999,5 +1026,8 @@ def run_holonomy_audit_and_crop(
         per_patch_audits=per_patch_summary,
         final_inconsistent_pairs=len(post_inconsistent),
         holonomy_passes_run=passes_run,
+        input_area_vx2=round(in_area, 2),
+        output_area_vx2=round(out_area, 2),
+        retained_area_fraction=round(retained_frac, 4),
     )
     return clean_patches, certified_rays, report
