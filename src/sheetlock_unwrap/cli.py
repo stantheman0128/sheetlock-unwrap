@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 
+from .auto_seed_grow import DEFAULT_MERGER_LOCK_PARAMS, calibrate_merger_ct_thresholds
 from .ct_snap import CTSnapConfig, make_zarr_ct_sampler, snap_patches_non_colliding
 from .ink_column_constraints import (
     InkConstraintConfig,
@@ -91,6 +92,7 @@ def _cmd_snap(args: argparse.Namespace) -> int:
         max_snap_vx=args.max_snap_vx,
         min_sheet_gap_vx=args.min_sheet_gap,
         ct_gap_drop=args.ct_gap_drop,
+        auto_calibrate_ct=args.auto_calibrate_ct,
     )
     snapped, stats = snap_patches_non_colliding(patches, sampler, cfg)
     out_root = Path(args.out_dir)
@@ -127,6 +129,87 @@ def _cmd_ink_anchors(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_crop_bounds(spec: str, shape: tuple[int, int, int]) -> tuple[slice, slice, slice]:
+    parts = [p.strip() for p in spec.split(",")]
+    if len(parts) != 3:
+        raise ValueError(f"--crop must have 3 comma-separated z0:z1,y0:y1,x0:x1 slices, got {spec!r}")
+    slices: list[slice] = []
+    for part, dim in zip(parts, shape):
+        lo_s, hi_s = part.split(":")
+        lo = max(0, int(lo_s)) if lo_s.strip() else 0
+        hi = min(int(dim), int(hi_s)) if hi_s.strip() else int(dim)
+        if hi <= lo:
+            raise ValueError(f"Empty crop range {part!r} for axis size {dim}")
+        slices.append(slice(lo, hi))
+    return slices[0], slices[1], slices[2]
+
+
+def _cmd_calibrate_ct(args: argparse.Namespace) -> int:
+    import numpy as np
+
+    if bool(args.input_npz) == bool(args.ct_zarr):
+        print("Specify exactly one of --input-npz or --ct-zarr.", file=sys.stderr)
+        return 2
+
+    if args.input_npz:
+        with np.load(args.input_npz) as npz:
+            if args.npz_key:
+                if args.npz_key not in npz:
+                    print(
+                        f"Key {args.npz_key!r} not found in {args.input_npz}; available: {list(npz.keys())}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                ct_sample = np.asarray(npz[args.npz_key])
+            else:
+                preferred = ("ct_u8", "ct", "volume", "arr_0")
+                chosen_key = next((k for k in preferred if k in npz), None)
+                if chosen_key is None:
+                    chosen_key = next((k for k in npz.keys() if npz[k].ndim >= 2), None)
+                if chosen_key is None:
+                    print(f"No >=2D array found in {args.input_npz}", file=sys.stderr)
+                    return 1
+                ct_sample = np.asarray(npz[chosen_key])
+    else:
+        import zarr
+
+        arr = zarr.open(args.ct_zarr, mode="r")
+        shape = tuple(int(s) for s in arr.shape)
+        if len(shape) != 3:
+            print(f"Expected 3D Zarr CT volume, got shape {shape}", file=sys.stderr)
+            return 1
+        if args.crop:
+            sz, sy, sx = _parse_crop_bounds(args.crop, shape)
+            ct_sample = np.asarray(arr[sz, sy, sx])
+        else:
+            # Sample a bounded central subvolume (at most 128^3) to avoid large OME-Zarr pulls
+            half = 64
+            cz, cy, cx = shape[0] // 2, shape[1] // 2, shape[2] // 2
+            ct_sample = np.asarray(
+                arr[
+                    max(0, cz - half) : min(shape[0], cz + half),
+                    max(0, cy - half) : min(shape[1], cy + half),
+                    max(0, cx - half) : min(shape[2], cx + half),
+                ]
+            )
+
+    report = calibrate_merger_ct_thresholds(ct_sample)
+    if args.out_params_json:
+        merged = dict(DEFAULT_MERGER_LOCK_PARAMS)
+        if args.base_params_json:
+            merged.update(json.loads(Path(args.base_params_json).read_text(encoding="utf-8")))
+        merged["merger_ct_gap_enable"] = True
+        merged["merger_ct_sheet_min"] = report["merger_ct_sheet_min"]
+        merged["merger_ct_gap_drop"] = report["merger_ct_gap_drop"]
+        out_path = Path(args.out_params_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(merged, indent=2, sort_keys=True), encoding="utf-8")
+        report["out_params_json"] = str(out_path)
+
+    print(json.dumps(report, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sheetlock-unwrap")
     sub = p.add_subparsers(dest="command", required=True)
@@ -157,6 +240,11 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--max-snap-vx", type=float, default=3.5)
     ps.add_argument("--min-sheet-gap", type=float, default=4.0)
     ps.add_argument("--ct-gap-drop", type=float, default=25.0)
+    ps.add_argument(
+        "--auto-calibrate-ct",
+        action="store_true",
+        help="Calibrate CT sheet-floor and dark-gap thresholds from local scan percentiles.",
+    )
     ps.set_defaults(func=_cmd_snap)
 
     pi = sub.add_parser(
@@ -168,6 +256,30 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--out-json", required=True, help="Output JSON path for 3D constraints.")
     pi.add_argument("--ink-threshold", type=float, default=0.55)
     pi.set_defaults(func=_cmd_ink_anchors)
+
+    pc = sub.add_parser(
+        "calibrate-ct",
+        help="Derive per-scan VC3D PR #2900 merger_ct_sheet_min / merger_ct_gap_drop thresholds from CT percentiles.",
+    )
+    pc.add_argument("--input-npz", default=None, help="Path to an .npz file containing a CT intensity crop.")
+    pc.add_argument("--npz-key", default=None, help="Optional array key inside --input-npz (auto-detected if omitted).")
+    pc.add_argument("--ct-zarr", default=None, help="Path to a 3D OME-Zarr CT array (e.g. volume.zarr/0).")
+    pc.add_argument(
+        "--crop",
+        default=None,
+        help="Optional z0:z1,y0:y1,x0:x1 slice for --ct-zarr (defaults to centered <=128^3 crop).",
+    )
+    pc.add_argument(
+        "--base-params-json",
+        default=None,
+        help="Optional existing vc_grow_seg_from_seed params JSON to update.",
+    )
+    pc.add_argument(
+        "--out-params-json",
+        default=None,
+        help="Optional output path to write a ready-to-run PR #2900 merger_lock_params.json.",
+    )
+    pc.set_defaults(func=_cmd_calibrate_ct)
     return p
 
 

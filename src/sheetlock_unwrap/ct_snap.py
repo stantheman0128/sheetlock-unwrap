@@ -30,6 +30,62 @@ from .tifxyz_io import TifxyzPatch
 
 
 @dataclass
+class CTCalibrationConfig:
+    """Per-scan percentile calibration parameters for CT dark-gap & junction guarding.
+
+    Produces positive-affine-invariant thresholds (`CT' = a * CT + b`, `a > 0`) when
+    all sampled intensities are positive (or when `ignore_zero_background=False`),
+    eliminating cross-scan non-transferability of fixed uint8 thresholds.
+    """
+
+    low_percentile: float = 10.0
+    high_percentile: float = 90.0
+    sheet_min_percentile: float = 15.0
+    gap_drop_span_fraction: float = 0.22
+    gap_drop_iqr_fraction: float | None = None
+    ignore_zero_background: bool = True
+    min_valid_samples: int = 64
+    min_dynamic_range: float = 1e-6
+    min_gap_drop: float = 1e-6
+
+    @classmethod
+    def for_junction_guard(cls) -> CTCalibrationConfig:
+        """Preset matched to VC3D PR #2900 symmetric dark-valley junction checks."""
+        return cls(
+            low_percentile=10.0,
+            high_percentile=90.0,
+            sheet_min_percentile=40.0,
+            gap_drop_span_fraction=0.30,
+            gap_drop_iqr_fraction=None,
+            ignore_zero_background=True,
+        )
+
+
+@dataclass
+class CTCalibrationResult:
+    """Per-scan calibrated CT thresholds and diagnostic quantiles."""
+
+    ct_min_sheet_intensity: float
+    ct_gap_drop: float
+    p_low: float
+    p_sheet: float
+    p_median: float
+    p_high: float
+    iqr: float
+    span: float
+    n_samples: int
+    calibrated: bool
+    fallback_reason: str | None = None
+
+    def to_pr2900_params(self) -> dict[str, float]:
+        """Export calibrated thresholds under exact VC3D PR #2900 parameter names."""
+        return {
+            "merger_ct_sheet_min": round(float(self.ct_min_sheet_intensity), 3),
+            "merger_ct_gap_drop": round(float(self.ct_gap_drop), 3),
+        }
+
+
+@dataclass
 class CTSnapConfig:
     """Parameters for non-colliding CT label snapping."""
 
@@ -42,6 +98,8 @@ class CTSnapConfig:
     displacement_prior_weight: float = 0.5
     smooth_iters: int = 8
     smooth_lambda: float = 0.35
+    auto_calibrate_ct: bool = False
+    ct_calibration: CTCalibrationConfig | None = None
 
 
 @dataclass
@@ -57,6 +115,186 @@ class CTSnapStats:
     p95_abs_shift_vx: float
     vertices_clamped_by_neighbor: int
     vertices_clamped_by_dark_gap: int
+    effective_ct_gap_drop: float = 0.0
+    effective_ct_min_sheet_intensity: float = 0.0
+    ct_auto_calibrated: bool = False
+
+
+def calibrate_ct_gap_thresholds(
+    samples: np.ndarray,
+    cal_cfg: CTCalibrationConfig | None = None,
+    *,
+    fallback_sheet_min: float = 40.0,
+    fallback_gap_drop: float = 20.0,
+) -> CTCalibrationResult:
+    """Calibrate CT dark-gap and sheet-floor thresholds from local/scan CT percentiles.
+
+    Args:
+        samples: Arbitrary-shape array of CT intensity samples from the target scan or ROI.
+        cal_cfg: Calibration percentile settings (defaults to `CTCalibrationConfig()`).
+        fallback_sheet_min: Fallback sheet intensity floor when calibration is degenerate.
+        fallback_gap_drop: Fallback dark-gap drop when calibration is degenerate.
+
+    Returns:
+        `CTCalibrationResult` containing calibrated thresholds and diagnostic quantiles.
+    """
+    cfg = cal_cfg or CTCalibrationConfig()
+    if not (0.0 <= cfg.low_percentile < cfg.high_percentile <= 100.0):
+        raise ValueError(
+            f"Expected 0 <= low_percentile < high_percentile <= 100, "
+            f"got ({cfg.low_percentile}, {cfg.high_percentile})"
+        )
+    if not (0.0 <= cfg.sheet_min_percentile <= 100.0):
+        raise ValueError(f"sheet_min_percentile must be in [0, 100], got {cfg.sheet_min_percentile}")
+    if cfg.gap_drop_span_fraction <= 0.0:
+        raise ValueError(f"gap_drop_span_fraction must be > 0, got {cfg.gap_drop_span_fraction}")
+    if cfg.gap_drop_iqr_fraction is not None and cfg.gap_drop_iqr_fraction <= 0.0:
+        raise ValueError(f"gap_drop_iqr_fraction must be > 0, got {cfg.gap_drop_iqr_fraction}")
+    if cfg.min_valid_samples < 1:
+        raise ValueError(f"min_valid_samples must be >= 1, got {cfg.min_valid_samples}")
+
+    arr = np.asarray(samples, dtype=np.float64).ravel()
+    arr = arr[np.isfinite(arr)]
+    if cfg.ignore_zero_background:
+        arr = arr[arr > 0.0]
+
+    n = int(arr.size)
+    if n < int(cfg.min_valid_samples):
+        reason = "insufficient_positive_samples" if cfg.ignore_zero_background else "insufficient_samples"
+        return CTCalibrationResult(
+            ct_min_sheet_intensity=float(fallback_sheet_min),
+            ct_gap_drop=float(fallback_gap_drop),
+            p_low=0.0,
+            p_sheet=0.0,
+            p_median=0.0,
+            p_high=0.0,
+            iqr=0.0,
+            span=0.0,
+            n_samples=n,
+            calibrated=False,
+            fallback_reason=reason,
+        )
+
+    p_low, p25, p_med, p75, p_high, p_sheet = (
+        float(v)
+        for v in np.percentile(
+            arr,
+            [cfg.low_percentile, 25.0, 50.0, 75.0, cfg.high_percentile, cfg.sheet_min_percentile],
+        )
+    )
+    span = max(0.0, p_high - p_low)
+    iqr = max(0.0, p75 - p25)
+
+    if span < float(cfg.min_dynamic_range):
+        return CTCalibrationResult(
+            ct_min_sheet_intensity=float(fallback_sheet_min),
+            ct_gap_drop=float(fallback_gap_drop),
+            p_low=p_low,
+            p_sheet=p_sheet,
+            p_median=p_med,
+            p_high=p_high,
+            iqr=iqr,
+            span=span,
+            n_samples=n,
+            calibrated=False,
+            fallback_reason="low_dynamic_range",
+        )
+
+    if cfg.gap_drop_iqr_fraction is not None and iqr >= float(cfg.min_dynamic_range):
+        raw_drop = float(cfg.gap_drop_iqr_fraction) * iqr
+    else:
+        raw_drop = float(cfg.gap_drop_span_fraction) * span
+    gap_drop = max(raw_drop, float(cfg.min_gap_drop))
+
+    return CTCalibrationResult(
+        ct_min_sheet_intensity=p_sheet,
+        ct_gap_drop=gap_drop,
+        p_low=p_low,
+        p_sheet=p_sheet,
+        p_median=p_med,
+        p_high=p_high,
+        iqr=iqr,
+        span=span,
+        n_samples=n,
+        calibrated=True,
+        fallback_reason=None,
+    )
+
+
+def evaluate_adaptive_junction_guard(
+    profiles: np.ndarray,
+    *,
+    reference_samples: np.ndarray | None = None,
+    calibration: CTCalibrationResult | None = None,
+    cal_cfg: CTCalibrationConfig | None = None,
+    min_endpoint_intensity: float | None = None,
+    min_valley_drop: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate symmetric dark-valley junction barriers along 1D/2D CT intensity profiles.
+
+    A profile `p[0..K-1]` (`K >= 3`) triggers a dark-valley barrier when both endpoints sit on
+    papyrus (`min(p[0], p[-1]) >= sheet_min`) and the interior dips below the dimmer endpoint by
+    at least `gap_drop` (`min(p[0], p[-1]) - min(p[1:-1]) >= gap_drop`).
+
+    When explicit `min_endpoint_intensity` / `min_valley_drop` are omitted, thresholds are
+    calibrated per-scan via `calibrate_ct_gap_thresholds` using `CTCalibrationConfig.for_junction_guard()`.
+    """
+    prof = np.asarray(profiles, dtype=np.float32)
+    if prof.ndim == 1:
+        prof = prof[None, :]
+    if prof.ndim != 2 or prof.shape[1] < 3:
+        raise ValueError(f"profiles must have shape (K,) or (N, K) with K >= 3, got {prof.shape}")
+
+    n_prof = int(prof.shape[0])
+    cal_used = calibration
+    if min_endpoint_intensity is not None and min_valley_drop is not None:
+        sheet_min = float(min_endpoint_intensity)
+        gap_drop = float(min_valley_drop)
+    else:
+        if cal_used is None:
+            ref = prof if reference_samples is None else np.asarray(reference_samples)
+            cal_used = calibrate_ct_gap_thresholds(
+                ref,
+                cal_cfg or CTCalibrationConfig.for_junction_guard(),
+            )
+        sheet_min = float(cal_used.ct_min_sheet_intensity if min_endpoint_intensity is None else min_endpoint_intensity)
+        gap_drop = float(cal_used.ct_gap_drop if min_valley_drop is None else min_valley_drop)
+
+    if n_prof == 0:
+        empty_b = np.empty(0, dtype=bool)
+        empty_f = np.empty(0, dtype=np.float32)
+        return {
+            "has_dark_valley": empty_b,
+            "endpoint_min": empty_f,
+            "interior_min": empty_f,
+            "valley_drop": empty_f,
+            "triggered_count": 0,
+            "total_profiles": 0,
+            "triggered_fraction": 0.0,
+            "ct_min_sheet_intensity": sheet_min,
+            "ct_gap_drop": gap_drop,
+            "calibration": cal_used,
+        }
+
+    finite_row = np.all(np.isfinite(prof), axis=1)
+    safe_prof = np.where(np.isfinite(prof), prof, 0.0)
+    endpoint_min = np.minimum(safe_prof[:, 0], safe_prof[:, -1]).astype(np.float32)
+    interior_min = np.min(safe_prof[:, 1:-1], axis=1).astype(np.float32)
+    valley_drop = (endpoint_min - interior_min).astype(np.float32)
+    has_dark_valley = finite_row & (endpoint_min >= sheet_min) & (valley_drop >= gap_drop)
+    trig = int(np.count_nonzero(has_dark_valley))
+    return {
+        "has_dark_valley": has_dark_valley,
+        "endpoint_min": endpoint_min,
+        "interior_min": interior_min,
+        "valley_drop": valley_drop,
+        "triggered_count": trig,
+        "total_profiles": n_prof,
+        "triggered_fraction": float(trig / n_prof),
+        "ct_min_sheet_intensity": sheet_min,
+        "ct_gap_drop": gap_drop,
+        "calibration": cal_used,
+    }
 
 
 def make_numpy_ct_sampler(
@@ -319,6 +557,25 @@ def snap_patches_non_colliding(
 
         ct_before = profiles[:, zero_idx].copy()
 
+        # 2b. Optional per-scan percentile calibration directly from sampled normal profiles
+        eff_sheet_min = float(cfg.ct_min_sheet_intensity)
+        eff_gap_drop = float(cfg.ct_gap_drop)
+        eff_prior_w = float(cfg.displacement_prior_weight)
+        is_auto_cal = False
+        if cfg.auto_calibrate_ct:
+            cal = calibrate_ct_gap_thresholds(
+                profiles,
+                cfg.ct_calibration,
+                fallback_sheet_min=cfg.ct_min_sheet_intensity,
+                fallback_gap_drop=cfg.ct_gap_drop,
+            )
+            eff_sheet_min = float(cal.ct_min_sheet_intensity)
+            eff_gap_drop = float(cal.ct_gap_drop)
+            is_auto_cal = bool(cal.calibrated)
+            if cal.calibrated:
+                # Scale quadratic displacement prior with scan dynamic range for exact affine invariance
+                eff_prior_w = float(cfg.displacement_prior_weight) * (float(cal.span) / 100.0)
+
         # 3. Apply CT dark-gap barrier walking outward from zero_idx in + and - directions
         gap_clamped = 0
         raw_shift = np.zeros(n_v, dtype=np.float32)
@@ -338,7 +595,7 @@ def snap_patches_non_colliding(
                 val = float(prof[k])
                 if val > running_max:
                     running_max = val
-                elif running_max >= cfg.ct_min_sheet_intensity and (running_max - val) >= cfg.ct_gap_drop:
+                elif running_max >= eff_sheet_min and (running_max - val) >= eff_gap_drop:
                     hi_bound = float(offsets[k - 1])
                     hit_gap_p = True
                     break
@@ -354,7 +611,7 @@ def snap_patches_non_colliding(
                 val = float(prof[k])
                 if val > running_max:
                     running_max = val
-                elif running_max >= cfg.ct_min_sheet_intensity and (running_max - val) >= cfg.ct_gap_drop:
+                elif running_max >= eff_sheet_min and (running_max - val) >= eff_gap_drop:
                     lo_bound = float(offsets[k + 1])
                     hit_gap_m = True
                     break
@@ -370,7 +627,7 @@ def snap_patches_non_colliding(
                 raw_shift[i] = 0.0
                 continue
             cand_idx = np.nonzero(in_corridor)[0]
-            scores = prof[cand_idx] - cfg.displacement_prior_weight * (offsets[cand_idx] ** 2)
+            scores = prof[cand_idx] - eff_prior_w * (offsets[cand_idx] ** 2)
             best_k = int(cand_idx[int(np.argmax(scores))])
             raw_shift[i] = float(offsets[best_k])
 
@@ -418,6 +675,10 @@ def snap_patches_non_colliding(
         meta["ct_snapped_non_colliding"] = True
         meta["ct_snap_gain"] = round(float(ct_after.mean() - ct_before.mean()), 3)
         meta["ct_snap_median_abs_vx"] = round(float(np.median(np.abs(final_shift))), 3)
+        if cfg.auto_calibrate_ct:
+            meta["ct_snap_auto_calibrated"] = is_auto_cal
+            meta["ct_snap_effective_gap_drop"] = round(eff_gap_drop, 4)
+            meta["ct_snap_effective_sheet_min"] = round(eff_sheet_min, 4)
 
         snapped_patches.append(
             TifxyzPatch(name=patch.name, x=nx, y=ny, z=nz, valid=patch.valid.copy(), meta=meta)
@@ -433,6 +694,9 @@ def snap_patches_non_colliding(
                 p95_abs_shift_vx=round(float(np.percentile(np.abs(final_shift), 95)), 3),
                 vertices_clamped_by_neighbor=int(n_neigh_clamped),
                 vertices_clamped_by_dark_gap=int(gap_clamped),
+                effective_ct_gap_drop=round(eff_gap_drop, 4),
+                effective_ct_min_sheet_intensity=round(eff_sheet_min, 4),
+                ct_auto_calibrated=is_auto_cal,
             )
         )
 

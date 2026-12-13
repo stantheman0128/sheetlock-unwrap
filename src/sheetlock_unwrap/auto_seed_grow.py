@@ -27,6 +27,7 @@ from typing import Any
 
 import numpy as np
 
+from .ct_snap import CTCalibrationConfig, calibrate_ct_gap_thresholds
 from .tifxyz_io import TifxyzPatch, read_tifxyz
 
 
@@ -50,6 +51,54 @@ DEFAULT_MERGER_LOCK_PARAMS: dict[str, Any] = {
     "merger_ct_gap_drop": 28.0,
     "merger_warmup_gens": 4,
 }
+
+
+def calibrate_merger_ct_thresholds(
+    ct_u8: np.ndarray,
+    *,
+    cal_cfg: CTCalibrationConfig | None = None,
+    fallback_sheet_min: float = float(DEFAULT_MERGER_LOCK_PARAMS["merger_ct_sheet_min"]),
+    fallback_gap_drop: float = float(DEFAULT_MERGER_LOCK_PARAMS["merger_ct_gap_drop"]),
+) -> dict[str, Any]:
+    """Derive per-scan VC3D PR #2900 CT junction-guard thresholds from raw CT voxel percentiles.
+
+    Eliminates fixed-uint8 cross-scan fragility (e.g. 116 keV vs 113 keV scans or rescaled
+    dynamic ranges) by computing positive-affine-invariant `merger_ct_sheet_min` and
+    `merger_ct_gap_drop` using `CTCalibrationConfig.for_junction_guard()`.
+
+    Args:
+        ct_u8: Arbitrary-shape CT intensity sample (e.g. a uint8/float32 subvolume crop).
+        cal_cfg: Optional override for percentile settings (defaults to `for_junction_guard()`).
+        fallback_sheet_min: Fallback `merger_ct_sheet_min` if input has insufficient samples/range.
+        fallback_gap_drop: Fallback `merger_ct_gap_drop` if input has insufficient samples/range.
+
+    Returns:
+        Dictionary containing exact PR #2900 keys (`merger_ct_sheet_min`, `merger_ct_gap_drop`),
+        calibration status, and diagnostic scan quantiles.
+    """
+    cfg = cal_cfg or CTCalibrationConfig.for_junction_guard()
+    res = calibrate_ct_gap_thresholds(
+        ct_u8,
+        cfg,
+        fallback_sheet_min=fallback_sheet_min,
+        fallback_gap_drop=fallback_gap_drop,
+    )
+    pr2900 = res.to_pr2900_params()
+    return {
+        "merger_ct_sheet_min": pr2900["merger_ct_sheet_min"],
+        "merger_ct_gap_drop": pr2900["merger_ct_gap_drop"],
+        "calibrated": bool(res.calibrated),
+        "fallback_reason": res.fallback_reason,
+        "quantiles": {
+            "p_low": round(float(res.p_low), 3),
+            "p_sheet": round(float(res.p_sheet), 3),
+            "p_median": round(float(res.p_median), 3),
+            "p_high": round(float(res.p_high), 3),
+            "iqr": round(float(res.iqr), 3),
+            "span": round(float(res.span), 3),
+            "n_samples": int(res.n_samples),
+        },
+    }
 
 
 @dataclass
