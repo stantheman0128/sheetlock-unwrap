@@ -1,0 +1,32 @@
+{
+  "area_cm2": 1.515338,
+  "area_vx2": 1728909.5,
+  "bbox": [
+    [
+      2350.5312,
+      3417.8181,
+      4200.2197
+    ],
+    [
+      3849.8062,
+      3792.0933,
+      5349.6479
+    ]
+  ],
+  "format": "tifxyz",
+  "note": "Sanitized public PHerc0846B subcrop around Seed B and Z=4960 junction",
+  "pr_reference": "ScrollPrize/villa#2900",
+  "scale": [
+    0.05,
+    0.05
+  ],
+  "seed_xyz": [
+    2950.0,
+    3687.0,
+    4580.0
+  ],
+  "source_scroll": "PHerc0846B",
+  "source_volume": "20250804142305-9.362um-1.2m-113keV-masked.zarr",
+  "type": "seg",
+  "voxel_size_um": 9.362
+}
