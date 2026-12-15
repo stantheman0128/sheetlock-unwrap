@@ -34,6 +34,12 @@ All headline `PR #2900` comparisons below use **`S1_pr2900_defaults_on`** (`defa
 | `PHerc. 0841 w00-neg-shift12` | `+12 vx` wrong-sheet negative control | `4.90% near_4 / 94.72% far_4` | `10.28% near_4 / 85.35% far_4` (`S2 = 7.74% / 86.52%`, `S3 = 7.54% / 77.42%`) | Passes negative control (`77.4%–94.7%` `far_4`) |
 | `PHerc. 0846B seed (2950, 3687, 4580)` | Split-scroll junction (`1T` deterministic) | `0.478 cm²` (`1.00×`) | **`1.533 cm²` (`3.21×`)** (`S2 = 1.528 cm² / 3.20×`, `S3 = 1.505 cm² / 3.15×`) | **`3.21×` area** (same-sheet past `Z = 4960` unverified) |
 
+#### Pre-Specified XY Cross-Section Proof (`PHerc. 0211` & `PHerc. 0841`)
+
+To inspect sheet-jumping directly in XY cross-sections alongside the `PHerc. 0846B` surface-fiber plate below, each held-out target continuation mesh was sliced uniformly at pre-specified `25%`, `50%`, and `75%` axial `Z` planes (`Z = 8009, 8381, 8753` on `PHerc. 0211 r03-c110` and `Z = 13125, 13482, 13840` on `PHerc. 0841 896-r025-c085`), projecting vertices within `±8 vx` of each plane over raw CT with adjacent wraps in frame (ground-truth meshes from Vesuvius Challenge open data / Priyank Aranke under `CC BY-NC 4.0`):
+
+![PR #2900 Pre-Specified Z Cross-Section Proof on PHerc. 0211 and PHerc. 0841](docs/figures/pherc0211_0841_pr2900_cross_section_proof.png)
+
 #### Complete 32-Trace C++ Evaluation Table (8 Locations × 4 Settings)
 
 All values below match `ws3b_pr2900_local_evaluation.json` (`PHerc. 0211` and `PHerc. 0841` scored on `ref_vs_new_pct` triangle ray-hit metrics; `PHerc. 0846B` scored by geometric area and runtime):
@@ -107,6 +113,8 @@ Exported rays pass upstream `WindingInferenceStore(..., verify=True)` SHA-256 an
 
 ![PHerc. 0211 fit_spiral Before and After](docs/figures/pherc0211_fit_spiral_before_after.png)
 
+*(Note: this ablation compares `fit_spiral.py` with and without exported crossing rays/ink anchors; it has not yet been benchmarked head-to-head against upstream `fibers` or `scrollprize/winding_surface_model`.)*
+
 ### 3. Per-Scan CT Threshold Calibration Parity (`PHerc. 0846B`)
 
 Running `calibrate_merger_ct_thresholds` (`p40` / `0.30 * (p90 - p10)`) directly on `PHerc. 0846B` CT data produces **`95.0 / 28.5`** on the `Z = 4940–4980` slab (`3.72M` non-zero voxels) and **`102.0 / 29.4`** on the full `99.15M`-voxel box, closely matching the `95.0 / 28.0` thresholds while scaling automatically under contrast/affine shifts.
@@ -127,6 +135,8 @@ Running `calibrate_merger_ct_thresholds` (`p40` / `0.30 * (p90 - p10)`) directly
 | `sheetlock_unwrap.tifxyz_io` | Clean VC3D `tifxyz` reader/writer with isometric area calculation and automatic `bbox` / `area_cm2` recomputation on cropped sub-patches. |
 
 ### Installation & Quickstart
+
+Try the self-contained 3-minute CPU-only quickstart notebook (`0%` GPU, synthetic 3-wrap audit + crossing-ray export + CT ridge snap + threshold calibration): [`examples/sheetlock_unwrap_quickstart_colab.ipynb`](examples/sheetlock_unwrap_quickstart_colab.ipynb) · [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/stantheman0128/sheetlock-unwrap/blob/main/examples/sheetlock_unwrap_quickstart_colab.ipynb)
 
 ```bash
 pip install -e ".[dev]"
