@@ -96,12 +96,23 @@ Evaluated on public `PHerc. 0846B` (`20250804142305-9.362um-1.2m-113keV-masked.z
 
 ## Optional CPU-Only Post-Processing & `fit_spiral.py` Utilities
 
-Beyond `GrowPatch` unwrapping, `sheetlock-unwrap` provides MIT-licensed, CPU-only Python utilities (`22/22` unit tests passing) for multi-seed orchestration, post-growth auditing/snapping, per-scan CT calibration, and `fit_spiral.py` ray export.
+Beyond `GrowPatch` unwrapping, `sheetlock-unwrap` provides MIT-licensed, CPU-only Python utilities (`33/33` unit & quickstart tests passing) for multi-seed orchestration, post-growth auditing/snapping, per-scan CT calibration, and `fit_spiral.py` ray export.
 
-### 1. CT Ridge Snapping & Multi-Seed Holonomy Auditing (`PHerc. 0846B`)
+### 1. Five-Scroll Non-Colliding CT Ridge Snapping & Multi-Seed Holonomy Auditing (`42.83 cm²`)
 
-- **Non-colliding CT snapping** (`sheetlock_unwrap.ct_snap`): snaps drifted vertices back onto local CT papyrus ridges subject to symmetric half-clearance multi-sheet corridors (`0` gap violations across parallel and curved synthetic tests) and inter-lamina dark-gap barriers. On an earlier `PHerc. 0846B` multi-patch test (`B0` vs. `M1b`), snapping reduced full-patch median absolute surface offset from **`1.464 -> 0.984 vx`** and right merged-zone median offset from **`2.000 -> 1.209 vx` (-39.5%)** (with the `>= 8 vx` tail essentially unchanged at `10.05% -> 10.25%`).
-- **Normal-ray holonomy sheet-switch cropping** (`sheetlock_unwrap.ray_holonomy`): explicitly classifies each output patch as `certified_consistent`, `insufficient_overlap` (isolated patches with 0 tested neighbor pairs), or `has_contradiction`, and reports both residual contradictions and retained area fraction. On earlier multi-seed `PHerc. 0846B` stacks with inter-seed disagreements (`3/3` contradicting pairs on a 3-seed stack; `3/6` on a 4-seed stack), iterative cropping eliminated all relative contradictions (`0` residual contradictions, exporting `440` and `862` certified crossing rays) while retaining **`63.1%`** and **`52.0%`** of raw input area respectively (explicitly surfacing the cropping area trade-off rather than claiming zero absolute sheet errors).
+- **5-scroll real-data `ct_snap --auto-calibrate-ct` benchmark**: evaluated across five diverse public scrolls (`PHerc. 0846B`, `PHerc. 0211`, `PHerc. 0841`, `PHerc. 0139` 3-wrap adjacent stack `w025/w026/w027`, and `PHerc. 1667` `/2` `9.60 µm` = `42.83 cm²` total). Across all 5 scrolls, `ct_snap` centers the mean normal CT profile squarely onto `Δn = 0`, raises mean CT intensity (`+3.1` to `+14.3` uint8), increases on-papyrus fraction, cuts air-pocket `< 50` fraction (`-0.93` to `-12.09 pp`), and maintains **`0` inter-sheet collisions** on the 3-wrap `PHerc. 0139` stack (`8,504` vertices clamped by neighbor corridors, minimum inter-sheet separation `4.949 vx`). Trade-off: snapping introduced `0–84` local fold quads (`0.00%–0.30%`) on steeper zones, which can be removed by running `sheetlock-unwrap audit` afterward; downstream unmodified 2.5D ink SNR improved on `4/5` scrolls under `argus-v3` and `3/5` under `reader-v3`.
+
+| Scroll | Area (`cm²`) | Mean CT (`before -> after`) | Air `< 50` (`before -> after`) | Med Ridge `|Δn|` (vx) | Post-Snap Folds / Collisions | Unmodified `argus-v3` / `reader-v3` SNR |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `PHerc. 0846B` (`9.362 µm`, split) | `5.64` | `112.2 -> 115.3` (`+3.1`) | `7.18% -> 6.25%` | `2.50 -> 2.50` | `0` / `0` | `0.684 -> 0.685` / `0.402 -> 0.394` |
+| `PHerc. 0211` (`9.362 µm`, junction) | `9.07` | `107.6 -> 113.8` (`+6.2`) | `11.00% -> 8.18%` | `2.50 -> 2.00` | `6` / `0` | `0.478 -> 0.465` / `0.305 -> 0.312` |
+| `PHerc. 0841` (`9.366 µm`, tight roll) | `8.09` | `96.0 -> 101.9` (`+5.9`) | `19.71% -> 15.75%` | `2.50 -> 2.00` | `22` / `0` | `0.707 -> 0.711` / `0.506 -> 0.509` |
+| `PHerc. 0139` (`9.362 µm`, 3-wrap stack) | `9.96` | `90.4 -> 101.4` (`+11.0`) | `24.40% -> 14.53%` | `2.00 -> 1.50` | `2` / `0` (`min gap 4.95 vx`) | `0.761 -> 0.767` / `0.570 -> 0.568` |
+| `PHerc. 1667` (`/2` `9.60 µm`, `w013`) | `10.07` | `88.3 -> 102.6` (`+14.3`) | `28.99% -> 16.90%` | `2.00 -> 1.50` | `84` / `0` | `0.718 -> 0.729` / `0.482 -> 0.496` |
+
+![Five-Scroll Visible Papyrus Fibers, Pre-Specified Mid-Z XY Cross-Sections, and CT Ridge Alignment](docs/figures/pherc_5scroll_fiber_and_xy_cross_section.png)
+
+- **Earlier `PHerc. 0846B` multi-patch CT snapping & holonomy cropping**: on an earlier `PHerc. 0846B` multi-patch test (`B0` vs. `M1b`), snapping reduced full-patch median absolute surface offset from **`1.464 -> 0.984 vx`** and right merged-zone median offset from **`2.000 -> 1.209 vx` (-39.5%)** (with the `>= 8 vx` tail essentially unchanged at `10.05% -> 10.25%`). On multi-seed `PHerc. 0846B` stacks with inter-seed disagreements (`3/3` contradicting pairs on a 3-seed stack; `3/6` on a 4-seed stack), `sheetlock_unwrap.ray_holonomy` explicitly reports `holonomy_status` (`certified_consistent`, `insufficient_overlap`, or `has_contradiction`) and eliminated all relative contradictions (`0` residual contradictions, exporting `440` and `862` certified crossing rays) while retaining **`63.1%`** and **`52.0%`** of raw input area respectively.
 
 ![PHerc. 0846B CT Y-Junction Lock Comparison](docs/figures/pherc0846b_ct_junction_lock_comparison.png)
 
@@ -113,7 +124,9 @@ Exported rays pass upstream `WindingInferenceStore(..., verify=True)` SHA-256 an
 
 ![PHerc. 0211 fit_spiral Before and After](docs/figures/pherc0211_fit_spiral_before_after.png)
 
-*(Note: this ablation compares `fit_spiral.py` with and without exported crossing rays/ink anchors; it has not yet been benchmarked head-to-head against upstream `fibers` or `scrollprize/winding_surface_model`.)*
+*(Note on `PR #3012` spiral-input comparison on `PHerc. 0139 w025–w030`, spatially held-out `z = [5113, 5513]`: exporting `483` upstream-verified `WindingInferenceStore(..., verify=True)` rays / `976` crossings takes `6.01s` CPU / `0 MB` GPU with `75.6%` exact unit-step accuracy and a `24.4%` undercounting rate on wider wraps. In a 5-arm held-out cylindrical regression where dense boundary anchors already exist, adding those undercounting rays alone did not outperform the bare baseline (`1.535` vs. `1.487` wraps MAE; combining with 3D CT fiber tangents reduced error to `1.509` wraps). Upstream `scrollprize/winding_model_9um` (`146 MB`) and `scrollprize/winding_surface_model` (`1.95 GB`, joint 192-side surface+winding atlas model) checkpoints were verified on HuggingFace, while `infer_winding_volume.py --seed-source meshes` requires a compiled `vc_reader._catalog` extension unavailable in stock Colab Python; full `fit_spiral.py` head-to-head against compiled `winding_model_9um` and `fibers` remains open work.)*
+
+![PHerc. 0139 Spatially Held-Out Spiral Input Comparison](docs/figures/pherc0139_pr3012_spiral_head2head.png)
 
 ### 3. Per-Scan CT Threshold Calibration Parity (`PHerc. 0846B`)
 
