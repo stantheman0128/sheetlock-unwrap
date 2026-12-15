@@ -96,19 +96,19 @@ Evaluated on public `PHerc. 0846B` (`20250804142305-9.362um-1.2m-113keV-masked.z
 
 ## Optional CPU-Only Post-Processing & `fit_spiral.py` Utilities
 
-Beyond `GrowPatch` unwrapping, `sheetlock-unwrap` provides MIT-licensed, CPU-only Python utilities (`33/33` unit & quickstart tests passing) for multi-seed orchestration, post-growth auditing/snapping, per-scan CT calibration, and `fit_spiral.py` ray export.
+Beyond `GrowPatch` unwrapping, `sheetlock-unwrap` provides MIT-licensed, CPU-only Python utilities (`34/34` unit & quickstart tests passing) for multi-seed orchestration, post-growth auditing/snapping, per-scan CT calibration, and `fit_spiral.py` ray export.
 
-### 1. Five-Scroll Non-Colliding CT Ridge Snapping & Multi-Seed Holonomy Auditing (`42.83 cm²`)
+### 1. Five-Scroll Non-Colliding CT Ridge Snapping & Multi-Seed Holonomy Auditing (`42.82 cm²`)
 
-- **5-scroll real-data `ct_snap --auto-calibrate-ct` benchmark**: evaluated across five diverse public scrolls (`PHerc. 0846B`, `PHerc. 0211`, `PHerc. 0841`, `PHerc. 0139` 3-wrap adjacent stack `w025/w026/w027`, and `PHerc. 1667` `/2` `9.60 µm` = `42.83 cm²` total). Across all 5 scrolls, `ct_snap` centers the mean normal CT profile squarely onto `Δn = 0`, raises mean CT intensity (`+3.1` to `+14.3` uint8), increases on-papyrus fraction, cuts air-pocket `< 50` fraction (`-0.93` to `-12.09 pp`), and maintains **`0` inter-sheet collisions** on the 3-wrap `PHerc. 0139` stack (`8,504` vertices clamped by neighbor corridors, minimum inter-sheet separation `4.949 vx`). Trade-off: snapping introduced `0–84` local fold quads (`0.00%–0.30%`) on steeper zones, which can be removed by running `sheetlock-unwrap audit` afterward; downstream unmodified 2.5D ink SNR improved on `4/5` scrolls under `argus-v3` and `3/5` under `reader-v3`.
+- **5-scroll real-data `ct_snap --auto-calibrate-ct` benchmark**: evaluated across five diverse public scrolls (`PHerc. 0846B`, `PHerc. 0211`, `PHerc. 0841`, `PHerc. 0139` 3-wrap adjacent stack `w025/w026/w027`, and `PHerc. 1667` `/2` `9.60 µm` = `42.82 cm²` total). With default fold-safe local damping (`preserve_quad_folds = True`, `max_fold_deg = 45.0°`, damping only `0–201` vertices or `0.00%–0.71%` per patch on steep local dipoles), `ct_snap` centers the mean normal CT profile squarely onto `Δn = 0`, raises mean CT intensity (`+3.1` to `+14.2` uint8), increases on-papyrus fraction, cuts air-pocket `< 50` fraction (`-0.93` to `-12.04 pp`), and maintains **`0` post-snap quad folds, `0` self-intersections, and `0` inter-sheet collisions** across all 5 scrolls (including `8,504` neighbor-clamped vertices on the 3-wrap `PHerc. 0139` stack with minimum inter-sheet separation `4.949 vx`). Downstream unmodified 2.5D ink SNR improved on `4/5` scrolls under `argus-v3` and `3/5` under `reader-v3`.
 
 | Scroll | Area (`cm²`) | Mean CT (`before -> after`) | Air `< 50` (`before -> after`) | Med Ridge `|Δn|` (vx) | Post-Snap Folds / Collisions | Unmodified `argus-v3` / `reader-v3` SNR |
 | --- | ---: | --- | --- | --- | --- | --- |
-| `PHerc. 0846B` (`9.362 µm`, split) | `5.64` | `112.2 -> 115.3` (`+3.1`) | `7.18% -> 6.25%` | `2.50 -> 2.50` | `0` / `0` | `0.684 -> 0.685` / `0.402 -> 0.394` |
-| `PHerc. 0211` (`9.362 µm`, junction) | `9.07` | `107.6 -> 113.8` (`+6.2`) | `11.00% -> 8.18%` | `2.50 -> 2.00` | `6` / `0` | `0.478 -> 0.465` / `0.305 -> 0.312` |
-| `PHerc. 0841` (`9.366 µm`, tight roll) | `8.09` | `96.0 -> 101.9` (`+5.9`) | `19.71% -> 15.75%` | `2.50 -> 2.00` | `22` / `0` | `0.707 -> 0.711` / `0.506 -> 0.509` |
-| `PHerc. 0139` (`9.362 µm`, 3-wrap stack) | `9.96` | `90.4 -> 101.4` (`+11.0`) | `24.40% -> 14.53%` | `2.00 -> 1.50` | `2` / `0` (`min gap 4.95 vx`) | `0.761 -> 0.767` / `0.570 -> 0.568` |
-| `PHerc. 1667` (`/2` `9.60 µm`, `w013`) | `10.07` | `88.3 -> 102.6` (`+14.3`) | `28.99% -> 16.90%` | `2.00 -> 1.50` | `84` / `0` | `0.718 -> 0.729` / `0.482 -> 0.496` |
+| `PHerc. 0846B` (`9.362 µm`, split) | `5.64` | `112.2 -> 115.3` (`+3.1`) | `7.18% -> 6.25%` | `2.50 -> 2.50` | `0` / `0` (`0` damped) | `0.684 -> 0.685` / `0.402 -> 0.394` |
+| `PHerc. 0211` (`9.362 µm`, junction) | `9.07` | `107.6 -> 113.8` (`+6.1`) | `11.00% -> 8.18%` | `2.50 -> 2.00` | `0` / `0` (`16` damped) | `0.478 -> 0.465` / `0.305 -> 0.312` |
+| `PHerc. 0841` (`9.366 µm`, tight roll) | `8.09` | `96.0 -> 101.9` (`+5.9`) | `19.71% -> 15.75%` | `2.50 -> 2.00` | `0` / `0` (`58` damped) | `0.707 -> 0.711` / `0.506 -> 0.509` |
+| `PHerc. 0139` (`9.362 µm`, 3-wrap stack) | `9.96` | `90.4 -> 101.4` (`+11.0`) | `24.40% -> 14.53%` | `2.00 -> 1.50` | `0` / `0` (`min gap 4.95 vx`, `6` damped) | `0.761 -> 0.767` / `0.570 -> 0.568` |
+| `PHerc. 1667` (`/2` `9.60 µm`, `w013`) | `10.07` | `88.3 -> 102.5` (`+14.2`) | `28.99% -> 16.95%` | `2.00 -> 1.50` | `0` / `0` (`201` damped) | `0.718 -> 0.729` / `0.482 -> 0.496` |
 
 ![Five-Scroll Visible Papyrus Fibers, Pre-Specified Mid-Z XY Cross-Sections, and CT Ridge Alignment](docs/figures/pherc_5scroll_fiber_and_xy_cross_section.png)
 
@@ -142,7 +142,7 @@ Running `calibrate_merger_ct_thresholds` (`p40` / `0.30 * (p90 - p10)`) directly
 | --- | --- |
 | `sheetlock_unwrap.auto_seed_grow` | Coverage-aware multi-seed orchestrator wrapping `vc_grow_seg_from_seed` with PR #2900 Merger-Safe Sheet Lock, normal-aware `SpatialOccupancyGrid` (skipping same-sheet seeds without blocking adjacent parallel wraps), and `calibrate_merger_ct_thresholds` per-scan CT calibration. |
 | `sheetlock_unwrap.ray_holonomy` | Local quad geometry audit (folds, stretch, self-intersection) + global normal-ray stack casting + pairwise loop-closure holonomy sheet-switch detection + surgical `(u, v)` frontier auto-cropping with explicit `holonomy_status` and retained-area reporting. |
-| `sheetlock_unwrap.ct_snap` | Bounded-RAM chunked OME-Zarr Non-Colliding CT Label Snapping with symmetric half-clearance multi-sheet corridors, inter-lamina dark-gap barriers, and positive-affine-invariant `--auto-calibrate-ct` per-scan percentile calibration. |
+| `sheetlock_unwrap.ct_snap` | Bounded-RAM chunked OME-Zarr Non-Colliding CT Label Snapping with symmetric half-clearance multi-sheet corridors, inter-lamina dark-gap barriers, fold-safe local damping (`preserve_quad_folds=True`), and positive-affine-invariant `--auto-calibrate-ct` per-scan percentile calibration. |
 | `sheetlock_unwrap.winding_ray_export` | Splits rays cleanly across missing-sheet voids and exports holonomy-certified rays to `ScrollPrize/villa`'s native `winding_inference_crossings` v1 store + inspectable relative-winding PCL JSON. |
 | `sheetlock_unwrap.ink_column_constraints` | Extracts 3D same-winding hard constraints directly from aligned 2D ink text lines and dual-flank intercolumnar blank corridors (rejecting amorphous white-fog blobs and empty outer margins). |
 | `sheetlock_unwrap.tifxyz_io` | Clean VC3D `tifxyz` reader/writer with isometric area calculation and automatic `bbox` / `area_cm2` recomputation on cropped sub-patches. |

@@ -87,3 +87,71 @@ def test_chunked_zarr_ct_sampler_matches_dense_trilinear_across_chunk_boundaries
     v_dense = dense(pts)
     v_chunk = chunked(pts)
     assert np.max(np.abs(v_dense - v_chunk)) < 1e-4
+
+
+def test_ct_snap_preserves_zero_quad_folds_on_high_curvature():
+    from sheetlock_unwrap.ray_holonomy import HolonomyConfig, audit_patch_geometry
+
+    # Tightly spaced curved grid (2.5 vx spacing) where alternating bright CT peaks at y +- 4 vx
+    # pull adjacent vertices in opposite directions — creating real quad folds without damping.
+    n_u, n_v = 18, 18
+    zs = np.linspace(12.0, 12.0 + 2.5 * (n_u - 1), n_u, dtype=np.float32)
+    xs = np.linspace(12.0, 12.0 + 2.5 * (n_v - 1), n_v, dtype=np.float32)
+    zg, xg = np.meshgrid(zs, xs, indexing="ij")
+    yg = 32.0 + 3.0 * np.sin((xg - 12.0) / 14.0)
+    patch = TifxyzPatch(
+        name="curved_sheet",
+        x=xg.astype(np.float32),
+        y=yg.astype(np.float32),
+        z=zg.astype(np.float32),
+        valid=np.ones((n_u, n_v), dtype=bool),
+    )
+
+    hcfg = HolonomyConfig(max_fold_deg=45.0)
+    audit_before = audit_patch_geometry(patch, hcfg)
+    assert audit_before.bad_fold_quads == 0
+    assert audit_before.self_intersect_quads == 0
+
+    # Synthetic CT volume: smooth sheet slightly shifted by +1.5 vx, plus a sharp local
+    # alternating step dipole (-4 vx on left half of a localized spot, +4 vx on right half).
+    d, h, w = 72, 72, 72
+    zz, yy, xx = np.meshgrid(
+        np.arange(d, dtype=np.float32),
+        np.arange(h, dtype=np.float32),
+        np.arange(w, dtype=np.float32),
+        indexing="ij",
+    )
+    base_y = 32.0 + 3.0 * np.sin((xx - 12.0) / 14.0) + 1.5
+    step_sign = np.where(((xx >= 26.0) & (xx <= 30.0) & (zz >= 26.0) & (zz <= 34.0)), -4.0, 0.0)
+    step_sign = np.where(((xx > 30.0) & (xx <= 35.0) & (zz >= 26.0) & (zz <= 34.0)), 4.0, step_sign)
+    peak_y = base_y + step_sign
+    ct = 25.0 + 185.0 * np.exp(-0.5 * ((yy - peak_y) / 1.0) ** 2)
+    sampler = make_numpy_ct_sampler(ct)
+
+    # Confirm the unguarded mode actually creates quad folds on this adversarial geometry
+    cfg_raw = CTSnapConfig(
+        max_snap_vx=4.0,
+        ct_gap_drop=200.0,
+        smooth_iters=1,
+        displacement_prior_weight=0.05,
+        preserve_quad_folds=False,
+    )
+    snapped_raw, _ = snap_patches_non_colliding([patch], sampler, cfg_raw)
+    audit_raw = audit_patch_geometry(snapped_raw[0], hcfg)
+    assert audit_raw.bad_fold_quads > 0, "Synthetic stress test must induce folds when guard is off"
+
+    # Now verify default fold-safe snapping preserves 0 folds & 0 self-intersections with positive CT gain
+    cfg_safe = CTSnapConfig(
+        max_snap_vx=4.0,
+        ct_gap_drop=200.0,
+        smooth_iters=1,
+        displacement_prior_weight=0.05,
+        preserve_quad_folds=True,
+        max_fold_deg=45.0,
+    )
+    snapped_safe, stats_safe = snap_patches_non_colliding([patch], sampler, cfg_safe)
+    audit_safe = audit_patch_geometry(snapped_safe[0], hcfg)
+    assert audit_safe.bad_fold_quads == 0, f"Expected 0 folds, got {audit_safe.bad_fold_quads}"
+    assert audit_safe.self_intersect_quads == 0
+    assert stats_safe[0].vertices_damped_for_folds > 0
+    assert stats_safe[0].ct_gain > 10.0

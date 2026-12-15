@@ -100,6 +100,8 @@ class CTSnapConfig:
     smooth_lambda: float = 0.35
     auto_calibrate_ct: bool = False
     ct_calibration: CTCalibrationConfig | None = None
+    preserve_quad_folds: bool = True
+    max_fold_deg: float = 45.0
 
 
 @dataclass
@@ -118,6 +120,7 @@ class CTSnapStats:
     effective_ct_gap_drop: float = 0.0
     effective_ct_min_sheet_intensity: float = 0.0
     ct_auto_calibrated: bool = False
+    vertices_damped_for_folds: int = 0
 
 
 def calibrate_ct_gap_thresholds(
@@ -507,6 +510,117 @@ def _compute_neighbor_corridor(
     return s_lo, s_hi, clamped_count
 
 
+def _quad_fold_edges_and_bowties(
+    pts_grid: np.ndarray,
+    qmask: np.ndarray,
+    cos_thresh: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute 4-neighbor fold-violating quad edges and degenerate/bowtie quads.
+
+    Matches `audit_patch_geometry` normal-fold checks (`dot(n_a, n_b) < cos(max_fold_deg)`)
+    plus per-quad sub-triangle normal consistency (`dot(t1, t2) <= 0`).
+    """
+    qh, qw = qmask.shape
+    if qh == 0 or qw == 0 or not np.any(qmask):
+        return (
+            np.zeros((max(qh - 1, 0), qw), dtype=bool),
+            np.zeros((qh, max(qw - 1, 0)), dtype=bool),
+            np.zeros((qh, qw), dtype=bool),
+        )
+
+    p00 = pts_grid[:-1, :-1]
+    p01 = pts_grid[:-1, 1:]
+    p11 = pts_grid[1:, 1:]
+    p10 = pts_grid[1:, :-1]
+
+    d1 = p11 - p00
+    d2 = p10 - p01
+    raw_n = np.cross(d1, d2)
+    n_norm = np.linalg.norm(raw_n, axis=-1, keepdims=True)
+    valid_n = qmask & (n_norm[..., 0] > 1e-6)
+    normals = np.zeros_like(raw_n, dtype=np.float32)
+    normals[valid_n] = (raw_n[valid_n] / n_norm[valid_n]).astype(np.float32)
+
+    t1 = np.cross(p01 - p00, p11 - p00)
+    t2 = np.cross(p11 - p00, p10 - p00)
+    bowtie = qmask & ((~valid_n) | (np.sum(t1 * t2, axis=-1) <= 0.0))
+
+    if qh > 1:
+        both_v = qmask[:-1, :] & qmask[1:, :]
+        dots_v = np.sum(normals[:-1, :] * normals[1:, :], axis=-1)
+        bad_v = both_v & (dots_v < cos_thresh)
+    else:
+        bad_v = np.zeros((0, qw), dtype=bool)
+
+    if qw > 1:
+        both_h = qmask[:, :-1] & qmask[:, 1:]
+        dots_h = np.sum(normals[:, :-1] * normals[:, 1:], axis=-1)
+        bad_h = both_h & (dots_h < cos_thresh)
+    else:
+        bad_h = np.zeros((qh, 0), dtype=bool)
+
+    return bad_v, bad_h, bowtie
+
+
+def _damp_new_quad_folds(
+    orig_pts_grid: np.ndarray,
+    disp_grid: np.ndarray,
+    valid_mask: np.ndarray,
+    qmask: np.ndarray,
+    max_fold_deg: float,
+    max_iters: int = 16,
+) -> tuple[np.ndarray, int]:
+    """Iteratively damp displacement on vertices of newly folded or bowtie quads.
+
+    Scales displacement strictly toward zero (`orig_pts_grid`) on offending quads only,
+    preserving full CT snapping on smooth regions while guaranteeing zero newly introduced
+    quad folds or bowties.
+    """
+    qh, qw = qmask.shape
+    if qh == 0 or qw == 0 or not np.any(qmask):
+        return disp_grid, 0
+
+    cos_orig = float(np.cos(np.deg2rad(float(max_fold_deg))))
+    cos_cand = min(1.0, cos_orig + 1e-5)
+    orig_v, orig_h, orig_bow = _quad_fold_edges_and_bowties(orig_pts_grid, qmask, cos_orig)
+
+    d = disp_grid.astype(np.float32, copy=True)
+    damped_verts = np.zeros(valid_mask.shape, dtype=bool)
+
+    for it in range(max(int(max_iters), 1)):
+        cand = orig_pts_grid + d
+        cand_v, cand_h, cand_bow = _quad_fold_edges_and_bowties(cand, qmask, cos_cand)
+        new_v = cand_v & (~orig_v)
+        new_h = cand_h & (~orig_h)
+        new_bow = cand_bow & (~orig_bow)
+        if not (np.any(new_v) or np.any(new_h) or np.any(new_bow)):
+            break
+
+        bad_q = new_bow.copy()
+        if np.any(new_v):
+            bad_q[:-1, :] |= new_v
+            bad_q[1:, :] |= new_v
+        if np.any(new_h):
+            bad_q[:, :-1] |= new_h
+            bad_q[:, 1:] |= new_h
+
+        bad_vtx = np.zeros(valid_mask.shape, dtype=bool)
+        bad_vtx[:-1, :-1] |= bad_q
+        bad_vtx[:-1, 1:] |= bad_q
+        bad_vtx[1:, :-1] |= bad_q
+        bad_vtx[1:, 1:] |= bad_q
+        bad_vtx &= valid_mask
+
+        if not np.any(np.abs(d[bad_vtx]) > 1e-7):
+            break
+
+        factor = 0.5 if it < 8 else 0.0
+        d[bad_vtx] *= factor
+        damped_verts |= bad_vtx
+
+    return d, int(damped_verts.sum())
+
+
 def snap_patches_non_colliding(
     patches: list[TifxyzPatch],
     sample_ct_xyz: Callable[[np.ndarray], np.ndarray],
@@ -660,6 +774,23 @@ def snap_patches_non_colliding(
             )
             shift_grid = np.clip(shift_grid, lo_grid, hi_grid)
 
+        # 4b. Fold-safe local damping: prevent snapping from introducing new quad folds or bowties
+        n_fold_damped = 0
+        if cfg.preserve_quad_folds:
+            orig_pts_grid = patch.points_xyz
+            disp_grid = shift_grid[..., None] * normals_grid
+            damped_disp, n_fold_damped = _damp_new_quad_folds(
+                orig_pts_grid,
+                disp_grid,
+                vmask,
+                patch.quad_valid_mask(),
+                cfg.max_fold_deg,
+            )
+            if n_fold_damped > 0:
+                # Project damped 3D displacement back onto unit normal (stays in [lo_grid, hi_grid])
+                shift_grid = np.sum(damped_disp * normals_grid, axis=-1).astype(np.float32)
+                shift_grid = np.clip(shift_grid, lo_grid, hi_grid)
+
         final_shift = shift_grid[vr, vc]
         new_pts = pts + final_shift[:, None] * nrms
         ct_after = sample_ct_xyz(new_pts)
@@ -675,6 +806,8 @@ def snap_patches_non_colliding(
         meta["ct_snapped_non_colliding"] = True
         meta["ct_snap_gain"] = round(float(ct_after.mean() - ct_before.mean()), 3)
         meta["ct_snap_median_abs_vx"] = round(float(np.median(np.abs(final_shift))), 3)
+        if cfg.preserve_quad_folds:
+            meta["ct_snap_fold_damped_vertices"] = int(n_fold_damped)
         if cfg.auto_calibrate_ct:
             meta["ct_snap_auto_calibrated"] = is_auto_cal
             meta["ct_snap_effective_gap_drop"] = round(eff_gap_drop, 4)
@@ -697,6 +830,7 @@ def snap_patches_non_colliding(
                 effective_ct_gap_drop=round(eff_gap_drop, 4),
                 effective_ct_min_sheet_intensity=round(eff_sheet_min, 4),
                 ct_auto_calibrated=is_auto_cal,
+                vertices_damped_for_folds=int(n_fold_damped),
             )
         )
 
@@ -706,6 +840,7 @@ def snap_patches_non_colliding(
         orig_pts_per_patch = [p.points_xyz[p.valid] for p in patches]
         valid_rc_per_patch = [np.nonzero(p.valid) for p in patches]
         cur_pts_per_patch = [sp.points_xyz[sp.valid].copy() for sp in snapped_patches]
+        backed_off_pids: set[int] = set()
         for _pass in range(4):
             any_backed_off = False
             for pid in range(len(snapped_patches)):
@@ -728,6 +863,7 @@ def snap_patches_non_colliding(
                 if not np.any(need_fix):
                     continue
                 any_backed_off = True
+                backed_off_pids.add(pid)
                 # Binary-shrink violating vertices toward original positions until clearance is restored
                 cur_pts_per_patch[pid][need_fix] = 0.5 * (
                     cur_pts_per_patch[pid][need_fix] + orig_pts_per_patch[pid][need_fix]
@@ -747,11 +883,34 @@ def snap_patches_non_colliding(
             d_orig, _ = cKDTree(np.concatenate(others_orig, axis=0)).query(orig_pts_per_patch[pid], k=1)
             still_bad = (d_cur < (min_gap - 1e-4)) & (d_cur < np.minimum(min_gap, d_orig) - 1e-4)
             if np.any(still_bad):
+                backed_off_pids.add(pid)
                 cur_pts_per_patch[pid][still_bad] = orig_pts_per_patch[pid][still_bad]
             vr, vc = valid_rc_per_patch[pid]
             sp = snapped_patches[pid]
             sp.x[vr, vc] = cur_pts_per_patch[pid][:, 0]
             sp.y[vr, vc] = cur_pts_per_patch[pid][:, 1]
             sp.z[vr, vc] = cur_pts_per_patch[pid][:, 2]
+
+        # Re-verify zero newly introduced folds on any patch touched by clearance backoff
+        if cfg.preserve_quad_folds and backed_off_pids:
+            for pid in sorted(backed_off_pids):
+                orig_p = patches[pid]
+                sp = snapped_patches[pid]
+                orig_grid = orig_p.points_xyz
+                cur_grid = sp.points_xyz
+                damped_disp, n_extra = _damp_new_quad_folds(
+                    orig_grid,
+                    cur_grid - orig_grid,
+                    orig_p.valid,
+                    orig_p.quad_valid_mask(),
+                    cfg.max_fold_deg,
+                )
+                if n_extra > 0:
+                    vr, vc = valid_rc_per_patch[pid]
+                    fixed_grid = orig_grid + damped_disp
+                    sp.x[vr, vc] = fixed_grid[vr, vc, 0]
+                    sp.y[vr, vc] = fixed_grid[vr, vc, 1]
+                    sp.z[vr, vc] = fixed_grid[vr, vc, 2]
+                    stats_list[pid].vertices_damped_for_folds += int(n_extra)
 
     return snapped_patches, stats_list
