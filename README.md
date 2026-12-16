@@ -1,16 +1,16 @@
 # `sheetlock-unwrap`
 
-**`GrowPatch` virtual unwrapping (`vc_grow_seg_from_seed` PR [#2900](https://github.com/ScrollPrize/villa/pull/2900) Merger-Safe Sheet Lock), multi-seed orchestration, and optional CPU-only post-processing utilities for Vesuvius Challenge scrolls.**
+**`GrowPatch` virtual unwrapping (`vc_grow_seg_from_seed` Merger-Safe Sheet Lock, merged into `ScrollPrize/villa` `main` via PR [#2900](https://github.com/ScrollPrize/villa/pull/2900) / [`3f7e0de`](https://github.com/ScrollPrize/villa/commit/3f7e0de539003b2391d99851cb9a84391cb2dbb9)), multi-seed orchestration, and optional CPU-only post-processing utilities for Vesuvius Challenge scrolls.**
 
 Built to plug directly into [`ScrollPrize/villa`](https://github.com/ScrollPrize/villa) (`vc_grow_seg_from_seed` and `spiral-fitting/fit_spiral.py`). Works with **0% GPU** and on **split scrolls that lack both an umbilicus and lasagna fields** (such as `PHerc. 0846B`).
 
 ---
 
-## `GrowPatch` Virtual Unwrapping: Merger-Safe Sheet Lock (`PR #2900`)
+## `GrowPatch` Virtual Unwrapping: Merger-Safe Sheet Lock (Merged in `ScrollPrize/villa` `main`, `PR #2900`)
 
 Carbonized Herculaneum scrolls frequently contain compressed Y-junction mergers and tight, high-curvature rolls where standard single-seed surface growth (`vc_grow_seg_from_seed` on `main`) either stops short at pinched boundaries or jumps across neighboring papyrus layers.
 
-[`ScrollPrize/villa` PR #2900](https://github.com/ScrollPrize/villa/pull/2900) (`4fed630dfd0c`, opt-in via `merger_lock_enable = true`) modifies `GrowPatch.cpp` and `CostFunctions.hpp` with four geometric and intensity guards:
+Merged into `ScrollPrize/villa` `main` via [PR #2900](https://github.com/ScrollPrize/villa/pull/2900) (commit [`3f7e0de53900`](https://github.com/ScrollPrize/villa/commit/3f7e0de539003b2391d99851cb9a84391cb2dbb9), PR head `4fed630dfd0c`; available directly in `vc_grow_seg_from_seed` on `main` via `merger_lock_enable = true`), this feature updates `GrowPatch.cpp` and `CostFunctions.hpp` with four geometric and intensity guards:
 
 1. **Junction behavior**: when standard step-prediction stalls at a pinched junction, local tangent-plane extrapolation initializes candidate continuation vertices across the constriction while enforcing surface-normal continuity (`max_normal_jump_vx`), bend angle (`max_bend_deg`), and turning-angle (`max_seg_turn_deg`) limits.
 2. **Cross-section behavior**: on held-out ground-truth continuation tests (`PHerc. 0211` and `PHerc. 0841`), `defaults-on` (`S1`) increases true-sheet recovery (`near_4`) and reduces wrong-sheet hits (`far_4`) at compressed junctions and tight rolls (`92.7°` roll). On `PHerc. 0846B`, `PR #2900` extends growth past `Z = 4960` (`3.21×` area under `defaults-on`); optional CT dark-gap gating (`ct_gap_enable`) rejects inter-sheet air pockets (`< 50` uint8), though CT intensity alone separates papyrus from air pockets rather than distinguishing two adjacent bright papyrus sheets.
@@ -81,7 +81,7 @@ All values below match `ws3b_pr2900_local_evaluation.json` (`PHerc. 0211` and `P
 
 ### 2. `PHerc. 0846B` End-to-End Case Study (`PR #2900` vs `main`)
 
-Evaluated on public `PHerc. 0846B` (`20250804142305-9.362um-1.2m-113keV-masked.zarr`, split scroll with no umbilicus or lasagna) comparing `ScrollPrize/villa` PR [#2900](https://github.com/ScrollPrize/villa/pull/2900) (`4fed630dfd0c`, all 3 C++ unit test targets passing) against `main` (`f182f60bde29`; full reproduction log in [PR #2900 comment](https://github.com/ScrollPrize/villa/pull/2900#issuecomment-7685059034)):
+Evaluated on public `PHerc. 0846B` (`20250804142305-9.362um-1.2m-113keV-masked.zarr`, split scroll with no umbilicus or lasagna) comparing `ScrollPrize/villa` PR [#2900](https://github.com/ScrollPrize/villa/pull/2900) (`4fed630dfd0c`, merged into `main` as [`3f7e0de53900`](https://github.com/ScrollPrize/villa/commit/3f7e0de539003b2391d99851cb9a84391cb2dbb9), all 3 C++ unit test targets passing) against pre-merge `main` (`f182f60bde29`; full reproduction log in [PR #2900 comment](https://github.com/ScrollPrize/villa/pull/2900#issuecomment-7685059034)):
 
 ![PHerc. 0846B PR #2900 End-to-End Case Study](docs/figures/pherc0846b_pr2900_end_to_end_case_study.png)
 
