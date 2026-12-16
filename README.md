@@ -146,6 +146,7 @@ Running `calibrate_merger_ct_thresholds` (`p40` / `0.30 * (p90 - p10)`) directly
 | `sheetlock_unwrap.winding_ray_export` | Splits rays cleanly across missing-sheet voids and exports holonomy-certified rays to `ScrollPrize/villa`'s native `winding_inference_crossings` v1 store + inspectable relative-winding PCL JSON. |
 | `sheetlock_unwrap.ink_column_constraints` | Extracts 3D same-winding hard constraints directly from aligned 2D ink text lines and dual-flank intercolumnar blank corridors (rejecting amorphous white-fog blobs and empty outer margins). |
 | `sheetlock_unwrap.tifxyz_io` | Clean VC3D `tifxyz` reader/writer with isometric area calculation and automatic `bbox` / `area_cm2` recomputation on cropped sub-patches. |
+| `sheetlock_unwrap.fiber_align` | Pure-CPU lossless `.tifxyz` scroll-axis / outward-normal orientation canonicalization (`orient` CLI) and 2D structure-tensor papyrus fiber horizontal alignment with exact inverse mapping for 2.5D ink inference. |
 
 ### Installation & Quickstart
 
@@ -205,6 +206,15 @@ sheetlock-unwrap calibrate-ct \
 ```
 
 *(Also accepts `--input-npz /path/to/ct_crop.npz` for offline subvolume arrays.)*
+
+#### 5. Canonicalize `.tifxyz` scroll-axis orientation & inspect papyrus fiber alignment (`0%` GPU)
+
+```bash
+sheetlock-unwrap orient \
+  --patch-dir /path/to/segment.tifxyz \
+  --out-dir /path/to/oriented_segment.tifxyz \
+  --umbilicus-json /path/to/umbilicus.json
+```
 
 ---
 

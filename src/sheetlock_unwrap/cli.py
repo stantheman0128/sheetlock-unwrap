@@ -10,6 +10,7 @@ import sys
 
 from .auto_seed_grow import DEFAULT_MERGER_LOCK_PARAMS, calibrate_merger_ct_thresholds
 from .ct_snap import CTSnapConfig, make_zarr_ct_sampler, snap_patches_non_colliding
+from .fiber_align import canonicalize_tifxyz_scroll_orientation
 from .ink_column_constraints import (
     InkConstraintConfig,
     export_same_winding_constraints_json,
@@ -210,6 +211,20 @@ def _cmd_calibrate_ct(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_orient(args: argparse.Namespace) -> int:
+    patch = read_tifxyz(args.patch_dir)
+    z_to_umb = _load_umbilicus_json_z_to_yx(args.umbilicus_json) if args.umbilicus_json else None
+    aligned, report = canonicalize_tifxyz_scroll_orientation(patch, z_to_umbilicus_yx=z_to_umb)
+    out_dir = Path(args.out_dir)
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    write_tifxyz(aligned, out_dir)
+    payload = report.to_dict()
+    payload["patch"] = patch.name
+    payload["output"] = str(out_dir)
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sheetlock-unwrap")
     sub = p.add_subparsers(dest="command", required=True)
@@ -280,6 +295,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional output path to write a ready-to-run PR #2900 merger_lock_params.json.",
     )
     pc.set_defaults(func=_cmd_calibrate_ct)
+
+    po = sub.add_parser(
+        "orient",
+        help="Losslessly canonicalize a tifxyz patch so axial +Z runs along rows and normals face outward.",
+    )
+    po.add_argument("--patch-dir", required=True, help="Single tifxyz patch directory.")
+    po.add_argument("--out-dir", required=True, help="Output tifxyz patch directory.")
+    po.add_argument("--umbilicus-json", default=None, help="Optional ScrollPrize umbilicus.json for outward normal check.")
+    po.set_defaults(func=_cmd_orient)
     return p
 
 
