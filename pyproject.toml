@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sheetlock-unwrap"
-version = "0.1.0"
-description = "Merger-safe multi-seed papyrus unwrapping, normal-ray holonomy sheet-switch auto-cropping, non-colliding CT ridge snapping, native fit_spiral.py winding-ray export, and ink-column same-winding constraints."
+version = "0.2.0"
+description = "Merger-safe papyrus unwrapping: automated air-gap face census, thin-contact hole bridging, two-sided holonomy closure, fiber-conditioned ARAP/SLIM flattening, 8.64 um 4-model forward-vs-reversed artifact radar, and pre-79 CE Greek n-gram scoring."
 requires-python = ">=3.10"
 license = {text = "MIT"}
 dependencies = [
